@@ -7,6 +7,7 @@ so the real body- and path-building code is exercised without a broker.
 
 from __future__ import annotations
 
+import types
 from datetime import timedelta
 from typing import NamedTuple
 
@@ -38,9 +39,11 @@ from rabbitmq_amqp_python_client.management import (
     EXPECTED_QUEUE_INFO,
     EXPECTED_UNBIND,
     GENERATED_NAME_PREFIX,
+    MAX_STREAM_INITIAL_OFFSET,
     TEN_YEARS_MS,
     Management,
 )
+from rabbitmq_amqp_python_client.wire import Long
 
 
 class Call(NamedTuple):
@@ -59,7 +62,8 @@ class RecordingManagement(Management):
     touch the connection or the link pair, only :meth:`_request`.
     """
 
-    def __init__(self, response=None, topology_listener=None):
+    def __init__(self, response=None, topology_listener=None, broker_version=(4, 4, 0)):
+        self._connection = types.SimpleNamespace(broker_version=broker_version)
         self.calls: list[Call] = []
         self.response = response
         self._topology_listener = topology_listener
@@ -98,6 +102,81 @@ def management():
 def _queue(management, name="orders"):
     """A queue builder wired to the recording endpoint."""
     return QueueSpecification(management, name)
+
+
+class TestStreamInitialOffset:
+    """step_160: ``x-stream-initial-offset``, its bounds, wire type and version gate."""
+
+    @staticmethod
+    def _declare(offset, version=(4, 4, 0)):
+        recording = RecordingManagement(dict(DECLARE_RESPONSE), broker_version=version)
+        specification = _queue(recording)
+        specification.stream().initial_offset(offset)
+        return recording, specification
+
+    def test_writes_a_long_and_returns_the_sub_builder(self, management):
+        stream = _queue(management).stream()
+        assert stream.initial_offset(5) is stream
+        value = stream.queue().queue_arguments["x-stream-initial-offset"]
+        assert value == 5
+        assert isinstance(value, Long)
+
+    def test_small_and_large_values_keep_the_long_type(self, management):
+        for offset in (1, 2**32 + 7, MAX_STREAM_INITIAL_OFFSET):
+            stream = _queue(management).stream().initial_offset(offset)
+            assert isinstance(stream.queue().queue_arguments["x-stream-initial-offset"], Long)
+
+    def test_declare_body_carries_the_argument(self):
+        recording, specification = self._declare(1_000)
+        specification.declare()
+        assert recording.call.body["arguments"]["x-stream-initial-offset"] == 1_000
+
+    def test_zero_sends_nothing_and_removes_an_earlier_value(self, management):
+        stream = _queue(management).stream().initial_offset(9).initial_offset(0)
+        assert "x-stream-initial-offset" not in stream.queue().queue_arguments
+
+    def test_the_last_call_wins(self, management):
+        stream = _queue(management).stream().initial_offset(1).initial_offset(2)
+        assert stream.queue().queue_arguments["x-stream-initial-offset"] == 2
+
+    def test_the_maximum_is_accepted(self, management):
+        _queue(management).stream().initial_offset(MAX_STREAM_INITIAL_OFFSET)
+
+    @pytest.mark.parametrize("value", [-1, MAX_STREAM_INITIAL_OFFSET + 1, 2**64])
+    def test_out_of_range_is_refused(self, management, value):
+        with pytest.raises(ValidationError, match="x-stream-initial-offset must be in"):
+            _queue(management).stream().initial_offset(value)
+
+    @pytest.mark.parametrize("value", [True, 1.5, "1"])
+    def test_non_integers_are_a_type_error(self, management, value):
+        with pytest.raises(TypeError):
+            _queue(management).stream().initial_offset(value)
+
+    @pytest.mark.parametrize("version", [(4, 3, 9), (3, 13, 0), None])
+    def test_a_non_zero_offset_is_refused_before_any_request(self, version):
+        recording, specification = self._declare(5, version)
+        with pytest.raises(ValidationError, match="needs RabbitMQ 4.4"):
+            specification.declare()
+        assert recording.calls == []
+
+    @pytest.mark.parametrize("version", [(4, 4, 0), (5, 0, 0)])
+    def test_a_non_zero_offset_is_accepted_on_4_4_and_later(self, version):
+        recording, specification = self._declare(5, version)
+        specification.declare()
+        assert len(recording.calls) == 1
+
+    @pytest.mark.parametrize("version", [(4, 3, 0), None])
+    def test_zero_is_never_refused(self, version):
+        recording, specification = self._declare(0, version)
+        specification.declare()
+        assert len(recording.calls) == 1
+
+    def test_the_arguments_escape_hatch_is_gated_too(self):
+        recording = RecordingManagement(dict(DECLARE_RESPONSE), broker_version=(4, 3, 0))
+        specification = _queue(recording).arguments({"x-stream-initial-offset": Long(5)})
+        with pytest.raises(ValidationError, match="needs RabbitMQ 4.4"):
+            specification.declare()
+        assert recording.calls == []
 
 
 class TestQueueSpecificationReaders:

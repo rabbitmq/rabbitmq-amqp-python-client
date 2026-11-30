@@ -885,6 +885,56 @@ def _bodies_matching(count, subject=None, region=None):
     ]
 
 
+class TestStreamInitialOffset:
+    """step_160: ``x-stream-initial-offset`` sets the offset of the first message."""
+
+    @staticmethod
+    def _require_4_4(connection):
+        version = connection.broker_version
+        if version is None or version < (4, 4, 0):
+            pytest.skip(f"x-stream-initial-offset needs RabbitMQ 4.4+, broker is {version}")
+
+    @pytest.mark.parametrize("initial_offset", [1_000, 2**33 + 5])
+    def test_the_first_message_gets_the_initial_offset(self, connection, queue, publish, consumers, initial_offset):
+        self._require_4_4(connection)
+        name = queue(
+            "con-it-stream-initial-offset",
+            configure=lambda specification: specification.stream().initial_offset(initial_offset),
+        )
+        assert connection.management().queue_info(name).arguments["x-stream-initial-offset"] == initial_offset
+        publish(name, ["first", "second"])
+
+        handler = RecordingHandler(action=lambda context, message: context.accept())
+        consumer = _consume(
+            connection,
+            consumers,
+            name,
+            handler,
+            stream=lambda stream: stream.offset(StreamOffsetSpecification.FIRST),
+        )
+        handler.wait(2)
+
+        assert handler.bodies == ["first", "second"]
+        # The second message follows the first, so the last offset seen is initial + 1.
+        assert consumer.last_stream_offset == initial_offset + 1
+
+    def test_redeclaring_with_a_different_offset_fails(self, connection, queue):
+        self._require_4_4(connection)
+        name = queue(
+            "con-it-stream-initial-offset-redeclare",
+            configure=lambda specification: specification.stream().initial_offset(10),
+        )
+        with pytest.raises(ManagementError):
+            connection.management().queue(name).stream().initial_offset(11).queue().declare()
+
+    def test_a_non_zero_offset_is_refused_by_an_older_broker(self, connection):
+        version = connection.broker_version
+        if version is not None and version >= (4, 4, 0):
+            pytest.skip("this broker is 4.4+; the refusal only applies to older ones")
+        with pytest.raises(ValidationError, match="needs RabbitMQ 4.4"):
+            connection.management().queue(_name("con-it-old")).stream().initial_offset(5).queue().declare()
+
+
 class TestStreamOffsets:
     """step_080 §1.1/§6.1: where in the stream a consumer starts reading."""
 

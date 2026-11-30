@@ -7,6 +7,11 @@ Release notes are taken from the [GitHub releases](https://github.com/rabbitmq/r
 > See the [2.0 discussion](https://github.com/rabbitmq/rabbitmq-amqp-python-client/discussions/123)
 > and the documentation in the [`v2_main` branch](https://github.com/rabbitmq/rabbitmq-amqp-python-client/tree/v2_main).
 
+## [Unreleased]
+
+### Added
+- `StreamSpecification.initial_offset` (`x-stream-initial-offset`), allowed only on RabbitMQ 4.4+ ([#135](https://github.com/rabbitmq/rabbitmq-amqp-python-client/issues/135))
+
 ## [2.0.0-rc.1] - 2026-11-16
 
 First release candidate of version 2.0.
