@@ -134,6 +134,7 @@ ARG_MAX_AGE = "x-max-age"
 ARG_STREAM_MAX_SEGMENT_SIZE_BYTES = "x-stream-max-segment-size-bytes"
 ARG_INITIAL_CLUSTER_SIZE = "x-initial-cluster-size"
 ARG_STREAM_FILE_SIZE_PER_CHUNK = "x-stream-file-size-per-chunk"
+ARG_STREAM_INITIAL_OFFSET = "x-stream-initial-offset"
 ARG_DEAD_LETTER_STRATEGY = "x-dead-letter-strategy"
 ARG_DELIVERY_LIMIT = "x-delivery-limit"
 ARG_QUORUM_INITIAL_GROUP_SIZE = "x-quorum-initial-group-size"
@@ -148,6 +149,12 @@ ARG_QUEUE_VERSION = "x-queue-version"
 
 #: Upper bound the broker accepts for ``x-message-ttl``/``x-expires`` (§5.4).
 TEN_YEARS_MS = 10 * 365 * 24 * 60 * 60 * 1000
+
+#: Largest ``x-stream-initial-offset`` the broker accepts (step_160 §1).
+MAX_STREAM_INITIAL_OFFSET = (1 << 62) - 1
+
+#: Oldest broker that honours ``x-stream-initial-offset``; older ones ignore it (step_160 §3).
+MIN_STREAM_INITIAL_OFFSET_BROKER_VERSION = (4, 4, 0)
 
 MIN_MAX_PRIORITY = 1
 MAX_MAX_PRIORITY = 255
@@ -856,10 +863,33 @@ class Management:
         name = specification.queue_name
         _require_name("queue", name)
         body = specification.declare_body()
+        self._check_stream_initial_offset_supported(body["arguments"])
         response = self._request(VERB_PUT, queue_path(name), body, EXPECTED_DECLARE_QUEUE)
         if self._topology_listener is not None:
             self._topology_listener.record_queue_declared(specification)
         return QueueInfo.from_body(_as_map(response, "queue declare"))
+
+    def _check_stream_initial_offset_supported(self, arguments: Mapping[str, Any]) -> None:
+        """Refuse ``x-stream-initial-offset`` unless the broker is known to be 4.4+ (step_160 §3).
+
+        A broker older than 4.4 ignores the argument and the stream would silently
+        start at offset 0, so an unknown version is refused too. An absent argument
+        (including an offset of ``0``) is always allowed.
+
+        Raises:
+            ValidationError: If the argument is present and the broker is older
+                than 4.4 or did not announce its version.
+        """
+        if ARG_STREAM_INITIAL_OFFSET not in arguments:
+            return
+        version = self._connection.broker_version
+        if version is not None and version >= MIN_STREAM_INITIAL_OFFSET_BROKER_VERSION:
+            return
+        found = "an unknown version" if version is None else "version " + ".".join(map(str, version))
+        raise ValidationError(
+            f"{ARG_STREAM_INITIAL_OFFSET} needs RabbitMQ 4.4 or later, but the broker is {found}; "
+            "an older broker would silently ignore it"
+        )
 
     def _purge_queue(self, name: str) -> int:
         """Issue ``DELETE /queues/{name}/messages`` and return the purged count."""
@@ -1442,6 +1472,25 @@ class StreamSpecification:
         """
         value = _require_positive(ARG_STREAM_FILE_SIZE_PER_CHUNK, file_size_per_chunk)
         self._parent._set_argument(ARG_STREAM_FILE_SIZE_PER_CHUNK, Long(value))
+        return self
+
+    def initial_offset(self, initial_offset: int) -> StreamSpecification:
+        """Set ``x-stream-initial-offset``: the offset of the first message published (step_160).
+
+        ``0`` is the broker default, so it sends no argument and removes one set
+        earlier. A non-zero offset needs RabbitMQ 4.4+, checked by ``declare()``.
+
+        Raises:
+            TypeError: If it is not an integer.
+            ValidationError: If it is outside ``0``..:data:`MAX_STREAM_INITIAL_OFFSET`.
+        """
+        if isinstance(initial_offset, bool) or not isinstance(initial_offset, int):
+            raise TypeError(f"{ARG_STREAM_INITIAL_OFFSET} must be an int, got {type(initial_offset).__name__}")
+        value = _require_within(ARG_STREAM_INITIAL_OFFSET, initial_offset, 0, MAX_STREAM_INITIAL_OFFSET)
+        if value == 0:
+            self._parent._arguments.pop(ARG_STREAM_INITIAL_OFFSET, None)
+        else:
+            self._parent._set_argument(ARG_STREAM_INITIAL_OFFSET, Long(value))
         return self
 
 
