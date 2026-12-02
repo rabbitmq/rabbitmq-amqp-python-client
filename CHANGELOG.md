@@ -10,6 +10,7 @@ Release notes are taken from the [GitHub releases](https://github.com/rabbitmq/r
 ## [Unreleased]
 
 ### Added
+- `Context.defer` / `Context.defer_at` (`x-opt-deferral-token` with `x-opt-delivery-time`) to requeue a message under a deferral token, allowed only on RabbitMQ 4.4+ and quorum queues (port of [rabbitmq-amqp-dotnet-client#197](https://github.com/rabbitmq/rabbitmq-amqp-dotnet-client/pull/197))
 - `StreamSpecification.initial_offset` (`x-stream-initial-offset`), allowed only on RabbitMQ 4.4+ ([#135](https://github.com/rabbitmq/rabbitmq-amqp-python-client/issues/135))
 
 ## [2.0.0-rc.1] - 2026-11-16
