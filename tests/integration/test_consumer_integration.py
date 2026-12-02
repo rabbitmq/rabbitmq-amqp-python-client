@@ -22,7 +22,7 @@ import queue as queue_module
 import threading
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -39,7 +39,7 @@ from rabbitmq_amqp_python_client import (
     TimeoutContext,
     ValidationError,
 )
-from rabbitmq_amqp_python_client.constants import STREAM_FILTER_VALUE_ANNOTATION
+from rabbitmq_amqp_python_client.constants import DEFERRAL_TOKEN_ANNOTATION, STREAM_FILTER_VALUE_ANNOTATION
 from rabbitmq_amqp_python_client.management import STATUS_BAD_REQUEST
 from rabbitmq_amqp_python_client.wire import (
     ApplicationProperties,
@@ -731,6 +731,109 @@ class TestPerMessageDelayedRetry:
         if "x-acquired-count" not in annotations:
             pytest.skip("this broker does not annotate redeliveries with x-acquired-count")
         assert int(annotations["x-acquired-count"]) == 1
+
+
+class TestDefer:
+    """step_170: ``context.defer`` / ``defer_until`` (needs RabbitMQ 4.4+, quorum queues)."""
+
+    DEFER_SECONDS = 2.0
+
+    @pytest.fixture(autouse=True)
+    def _requires_4_4(self, connection):
+        version = connection.broker_version
+        if version is None or version < (4, 4, 0):
+            pytest.skip(f"deferral tokens need RabbitMQ 4.4+, broker is {version}")
+
+    def _defer_and_wait(self, connection, queue, publish, consumers, queue_name, defer):
+        name = queue(queue_name, quorum=True)
+        publish(name, ["defer-me"])
+        received = []
+        arrived_at = []
+
+        def handle(context, message):
+            arrived_at.append(time.monotonic())
+            received.append(message)
+            if len(received) == 1:
+                defer(context)
+            else:
+                context.accept()
+
+        _consume(connection, consumers, name, RecordingHandler(action=handle), credits=1)
+        _wait_until(lambda: len(received) == 2, "the redelivery", WAIT_TIMEOUT_SECONDS)
+        return received, arrived_at[1] - arrived_at[0]
+
+    @staticmethod
+    def _annotations(message):
+        return message.message_annotations.value if message.message_annotations else {}
+
+    def test_defer_redelivers_after_the_delay_with_the_token(self, connection, queue, publish, consumers):
+        received, elapsed = self._defer_and_wait(
+            connection, queue, publish, consumers, "con-it-defer-delay",
+            lambda context: context.defer("my-token", timedelta(seconds=self.DEFER_SECONDS)),
+        )  # fmt: skip
+        assert self._annotations(received[1])[DEFERRAL_TOKEN_ANNOTATION] == "my-token"
+        # Tolerant: broker and client clocks may differ slightly.
+        assert elapsed >= self.DEFER_SECONDS - 0.5, f"redelivered after only {elapsed:.2f}s"
+
+    def test_defer_until_redelivers_at_that_time_with_the_token(self, connection, queue, publish, consumers):
+        received, elapsed = self._defer_and_wait(
+            connection, queue, publish, consumers, "con-it-defer-until",
+            lambda context: context.defer_until(
+                "my-token", datetime.now(timezone.utc) + timedelta(seconds=self.DEFER_SECONDS)
+            ),
+        )  # fmt: skip
+        assert self._annotations(received[1])[DEFERRAL_TOKEN_ANNOTATION] == "my-token"
+        assert elapsed >= self.DEFER_SECONDS - 0.5, f"redelivered after only {elapsed:.2f}s"
+
+    def test_invalid_arguments_raise_and_leave_the_message_settleable(self, connection, queue, publish, consumers):
+        name = queue("con-it-defer-invalid", quorum=True)
+        publish(name, ["defer-invalid"])
+        outcome = []
+
+        def handle(context, message):
+            try:
+                with pytest.raises(ValidationError):
+                    context.defer("", 1_000)
+                with pytest.raises(ValidationError):
+                    context.defer("a" * 257, 1_000)
+                with pytest.raises(ValidationError):
+                    context.defer("t", 0)
+                with pytest.raises(ValidationError):
+                    context.defer_until("t", datetime.now(timezone.utc) - timedelta(seconds=5))
+                # Nothing was settled by the failed calls, so the message can still be accepted.
+                context.accept()
+                outcome.append(True)
+            except BaseException as error:  # noqa: BLE001 - surfaced to the test thread below
+                outcome.append(error)
+
+        _consume(connection, consumers, name, RecordingHandler(action=handle), credits=1)
+        _wait_until(lambda: outcome, "the handler", WAIT_TIMEOUT_SECONDS)
+        assert outcome == [True]
+
+
+class TestDeferOnOlderBroker:
+    """step_170 §4: against a broker older than 4.4, ``defer`` is refused locally."""
+
+    def test_defer_is_refused_and_the_message_stays_settleable(self, connection, queue, publish, consumers):
+        version = connection.broker_version
+        if version is not None and version >= (4, 4, 0):
+            pytest.skip("this broker is 4.4+; the refusal only applies to older ones")
+        name = queue("con-it-defer-old", quorum=True)
+        publish(name, ["defer-old"])
+        outcome = []
+
+        def handle(context, message):
+            try:
+                with pytest.raises(ValidationError, match="need RabbitMQ 4.4"):
+                    context.defer("t", 1_000)
+                context.accept()
+                outcome.append(True)
+            except BaseException as error:  # noqa: BLE001 - surfaced to the test thread below
+                outcome.append(error)
+
+        _consume(connection, consumers, name, RecordingHandler(action=handle), credits=1)
+        _wait_until(lambda: outcome, "the handler", WAIT_TIMEOUT_SECONDS)
+        assert outcome == [True]
 
 
 class TestLifecycle:

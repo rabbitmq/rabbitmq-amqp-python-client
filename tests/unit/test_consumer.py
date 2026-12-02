@@ -9,6 +9,7 @@ only the broker's own decisions are scripted.
 
 from __future__ import annotations
 
+import math
 import queue as queue_module
 import threading
 import time
@@ -32,6 +33,7 @@ from rabbitmq_amqp_python_client.constants import (
     AMQP_APPLICATION_PROPERTIES_FILTER,
     AMQP_PROPERTIES_FILTER,
     AMQP_SQL_FILTER,
+    DEFERRAL_TOKEN_ANNOTATION,
     DELIVERY_TIME_ANNOTATION,
     DIRECT_REPLY_TO_CAPABILITY,
     RABBITMQ_ACTIVE_PROPERTY,
@@ -47,6 +49,7 @@ from rabbitmq_amqp_python_client.consumer import (
     DEFAULT_INITIAL_CREDITS,
     ConsumerBuilder,
     QuorumConsumerOptions,
+    _deferral_annotations,
     parse_active_flag,
 )
 from rabbitmq_amqp_python_client.link import ReceiverLink
@@ -72,6 +75,7 @@ from rabbitmq_amqp_python_client.wire import (
 )
 from rabbitmq_amqp_python_client.wire.encoding import (
     CODE_INT,
+    CODE_LONG,
     CODE_SMALLINT,
     CODE_UINT,
     Byte,
@@ -1323,6 +1327,144 @@ class TestDelayedRetry:
         consumer.close()
 
 
+class TestDefer:
+    """step_170: ``Context.defer`` / ``defer_until`` park a redelivery under a deferral token (RabbitMQ 4.4+)."""
+
+    @pytest.fixture
+    def consuming(self, harness):
+        """A harness whose broker announces RabbitMQ 4.4, the oldest that honours deferral tokens."""
+        return harness(server_properties=broker_properties("4.4.0"))
+
+    def _defer_with(self, consuming, action):
+        consumer = consuming.build(RecordingHandler(action=action))
+        consuming.deliver()
+        disposition = consuming.next_disposition()
+        consumer.close()
+        return disposition
+
+    def test_defer_sends_modified_with_token_and_delivery_time(self, consuming):
+        captured = {}
+
+        def action(context, message):
+            captured["before"] = int(time.time() * 1000)
+            context.defer("my-token", 2_000)
+
+        disposition = self._defer_with(consuming, action)
+        assert isinstance(disposition.state, Modified)
+        assert disposition.state.delivery_failed is False
+        assert disposition.state.undeliverable_here is False
+        annotations = annotations_of(disposition.state)
+        assert annotations[DEFERRAL_TOKEN_ANNOTATION] == "my-token"
+        assert captured["before"] + 2_000 <= annotations[DELIVERY_TIME_ANNOTATION] <= captured["before"] + 7_000
+
+    def test_defer_accepts_a_timedelta(self, consuming):
+        before = int(time.time() * 1000)
+        disposition = self._defer_with(consuming, lambda context, message: context.defer("t", timedelta(seconds=3)))
+        assert annotations_of(disposition.state)[DELIVERY_TIME_ANNOTATION] >= before + 3_000
+
+    def test_defer_until_sends_the_absolute_time(self, consuming):
+        when = datetime.now(timezone.utc) + timedelta(seconds=30)
+        disposition = self._defer_with(consuming, lambda context, message: context.defer_until("t", when))
+        annotations = annotations_of(disposition.state)
+        assert annotations[DEFERRAL_TOKEN_ANNOTATION] == "t"
+        assert annotations[DELIVERY_TIME_ANNOTATION] == math.ceil(when.timestamp() * 1000)
+
+    def test_the_delivery_time_is_encoded_as_a_long(self):
+        annotations = _deferral_annotations((4, 4, 0), "t", delay=1_000)
+        assert isinstance(annotations[DELIVERY_TIME_ANNOTATION], int)
+        assert encode_value(annotations[DELIVERY_TIME_ANNOTATION])[0] == CODE_LONG
+
+    @pytest.mark.parametrize("version", [(4, 4, 0), (4, 4, 1), (5, 0, 0)])
+    def test_allowed_on_4_4_and_later(self, version):
+        assert DEFERRAL_TOKEN_ANNOTATION in _deferral_annotations(version, "t", delay=1_000)
+
+    @pytest.mark.parametrize("version", [None, (4, 3, 9), (3, 13, 0)])
+    def test_refused_on_an_older_or_unknown_broker(self, version):
+        with pytest.raises(ValidationError, match="need RabbitMQ 4.4"):
+            _deferral_annotations(version, "t", delay=1_000)
+
+    @pytest.mark.parametrize(
+        ("token", "error", "match"),
+        [
+            ("", ValidationError, "must not be empty"),
+            ("a" * 257, ValidationError, "at most 256"),
+            ("\u00e9" * 129, ValidationError, "at most 256"),
+            (b"bytes", TypeError, "must be a str"),
+            (None, TypeError, "must be a str"),
+        ],
+    )
+    def test_a_bad_token_is_refused(self, token, error, match):
+        with pytest.raises(error, match=match):
+            _deferral_annotations((4, 4, 0), token, delay=1_000)
+
+    @pytest.mark.parametrize("token", ["a" * 256, "\u00e9" * 128])
+    def test_a_token_of_exactly_256_bytes_is_accepted(self, token):
+        assert _deferral_annotations((4, 4, 0), token, delay=1_000)[DEFERRAL_TOKEN_ANNOTATION] == token
+
+    @pytest.mark.parametrize("delay", [0, -5, timedelta(0), timedelta(seconds=-1)])
+    def test_a_non_positive_delay_is_refused(self, delay):
+        with pytest.raises(ValidationError, match="greater than zero"):
+            _deferral_annotations((4, 4, 0), "t", delay=delay)
+
+    def test_a_delivery_time_in_the_past_is_refused(self):
+        past = datetime.now(timezone.utc) - timedelta(seconds=5)
+        with pytest.raises(ValidationError, match="in the future"):
+            _deferral_annotations((4, 4, 0), "t", delivery_time=past)
+
+    def test_a_refused_call_sends_nothing_and_leaves_the_delivery_settleable(self, consuming):
+        handler = RecordingHandler()
+        consumer = consuming.build(handler)
+        consuming.deliver()
+        handler.wait(1)
+        context = handler.contexts[0]
+        with pytest.raises(ValidationError):
+            context.defer("", 1_000)
+        with pytest.raises(ValidationError):
+            context.defer("t", 0)
+        with pytest.raises(ValidationError):
+            context.defer_until("t", datetime.now(timezone.utc) - timedelta(seconds=1))
+        assert context.is_settled is False
+        context.accept()
+        assert isinstance(consuming.next_disposition().state, Accepted)
+        consumer.close()
+
+    def test_defer_on_an_old_broker_leaves_the_delivery_settleable(self, harness):
+        old = harness(server_properties=broker_properties("4.3.0"))
+        handler = RecordingHandler()
+        consumer = old.build(handler)
+        old.deliver()
+        handler.wait(1)
+        context = handler.contexts[0]
+        with pytest.raises(ValidationError, match="need RabbitMQ 4.4"):
+            context.defer("t", 1_000)
+        context.accept()
+        assert isinstance(old.next_disposition().state, Accepted)
+        consumer.close()
+
+    def test_raises_on_an_already_settled_context(self, consuming):
+        handler = RecordingHandler()
+        consumer = consuming.build(handler)
+        consuming.deliver()
+        handler.wait(1)
+        context = handler.contexts[0]
+        context.accept()
+        consuming.next_disposition()
+        with pytest.raises(ConsumerError, match="already been settled"):
+            context.defer("t", 1_000)
+        with pytest.raises(ConsumerError, match="already been settled"):
+            context.defer_until("t", datetime.now(timezone.utc) + timedelta(seconds=30))
+        consumer.close()
+
+    def test_raises_when_presettled(self, consuming):
+        handler = RecordingHandler()
+        consumer = consuming.build(handler, settle_strategy=ConsumerSettleStrategy.PRESETTLED)
+        consuming.deliver()
+        handler.wait(1)
+        with pytest.raises(ConsumerError, match="presettled"):
+            handler.contexts[0].defer("t", 1_000)
+        consumer.close()
+
+
 class TestConsumerPriority:
     """step_140: the ``rabbitmq:priority`` attach property."""
 
@@ -1528,6 +1670,8 @@ class TestConsumerTimeout:
             lambda context: context.discard(),
             lambda context: context.requeue(),
             lambda context: context.delayed_retry(1_000),
+            lambda context: context.defer("t", 1_000),
+            lambda context: context.defer_until("t", datetime.now(timezone.utc)),
         ],
     )
     def test_only_accept_is_valid_on_a_timeout_context(self, consuming, call):

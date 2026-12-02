@@ -34,6 +34,7 @@ flight to ``initial_credits`` (§3.3).
 
 from __future__ import annotations
 
+import math
 import re
 import threading
 import time
@@ -49,8 +50,10 @@ from .constants import (
     AMQP_APPLICATION_PROPERTIES_FILTER,
     AMQP_PROPERTIES_FILTER,
     AMQP_SQL_FILTER,
+    DEFERRAL_TOKEN_ANNOTATION,
     DELIVERY_TIME_ANNOTATION,
     DIRECT_REPLY_TO_CAPABILITY,
+    MAX_DEFERRAL_TOKEN_BYTES,
     RABBITMQ_ACTIVE_PROPERTY,
     RABBITMQ_CONSUMER_TIMEOUT_PROPERTY,
     RABBITMQ_PRIORITY_PROPERTY,
@@ -123,6 +126,9 @@ MAX_CONSUMER_PRIORITY = 2**31 - 1
 
 #: Oldest broker that honours ``rabbitmq:priority``; older ones silently ignore it (step_140 §3).
 MIN_PRIORITY_BROKER_VERSION = (4, 3, 0)
+
+#: Oldest broker that honours ``x-opt-deferral-token``; older ones silently ignore it (step_170 §4).
+MIN_DEFERRAL_BROKER_VERSION = (4, 4, 0)
 
 #: What a relative-interval offset must look like (step_080 §1.1): a count
 #: followed by one of years, months, days, hours, minutes or seconds.
@@ -401,6 +407,62 @@ def _delay_milliseconds(delay: int | timedelta) -> int:
     return int(delay)
 
 
+def _deferral_annotations(
+    broker_version: tuple[int, int, int] | None,
+    deferral_token: str,
+    *,
+    delay: int | timedelta | None = None,
+    delivery_time: datetime | None = None,
+) -> dict[str, Any]:
+    """Validate :meth:`Context.defer` / :meth:`Context.defer_until` arguments and build the annotations.
+
+    Exactly one of ``delay`` and ``delivery_time`` is given. Everything is checked
+    here, before anything is settled, so a refused call leaves the delivery
+    settleable (step_170 §4).
+
+    Args:
+        broker_version: Version the broker announced, or ``None`` if it did not.
+        deferral_token: Token to park the message under.
+        delay: Delivery delay from now, in milliseconds or as a timedelta.
+        delivery_time: Absolute delivery time.
+
+    Returns:
+        ``x-opt-delivery-time`` (AMQP ``long``, epoch milliseconds, rounded up)
+        and ``x-opt-deferral-token``.
+
+    Raises:
+        ValidationError: If the broker is older than 4.4 or of unknown version,
+            the token is empty or over 256 UTF-8 bytes, or the delay / delivery
+            time is not in the future.
+        TypeError: If the token is not a ``str``.
+    """
+    if broker_version is None or broker_version < MIN_DEFERRAL_BROKER_VERSION:
+        found = "an unknown version" if broker_version is None else "version " + ".".join(map(str, broker_version))
+        raise ValidationError(
+            f"deferral tokens need RabbitMQ 4.4 or later, but the broker is {found}; "
+            "an older broker would silently ignore them"
+        )
+    if not isinstance(deferral_token, str):
+        raise TypeError(f"deferral_token must be a str, got {type(deferral_token).__name__}")
+    if not deferral_token:
+        raise ValidationError("deferral_token must not be empty")
+    size = len(deferral_token.encode("utf-8"))
+    if size > MAX_DEFERRAL_TOKEN_BYTES:
+        raise ValidationError(f"deferral_token must be at most {MAX_DEFERRAL_TOKEN_BYTES} UTF-8 bytes, got {size}")
+    now_ms = time.time() * 1000
+    if delay is not None:
+        delay_ms = _delay_milliseconds(delay)
+        if delay_ms <= 0:
+            raise ValidationError(f"delay must be greater than zero, got {delay_ms}ms")
+        when_ms = now_ms + delay_ms
+    else:
+        assert delivery_time is not None
+        when_ms = delivery_time.timestamp() * 1000
+        if when_ms <= now_ms:
+            raise ValidationError("delivery_time must be in the future")
+    return {DELIVERY_TIME_ANNOTATION: math.ceil(when_ms), DEFERRAL_TOKEN_ANNOTATION: deferral_token}
+
+
 def _validated_annotations(annotations: Mapping[str, Any]) -> dict[str, Any]:
     """Return ``annotations`` as a plain dict, refusing keys the broker would not accept.
 
@@ -559,6 +621,55 @@ class Context:
         delivery_time_ms = int(time.time() * 1000) + _delay_milliseconds(delay)
         self.requeue({DELIVERY_TIME_ANNOTATION: delivery_time_ms}, delivery_failed)
 
+    def defer(self, deferral_token: str, delay: int | timedelta) -> None:
+        """Requeue the delivery for redelivery after ``delay``, parked under a deferral token (step_170 §2).
+
+        Sends ``modified{delivery-failed=false, undeliverable-here=false}`` with
+        ``x-opt-delivery-time`` (now plus ``delay``) and ``x-opt-deferral-token``.
+        The token is honoured only because a delivery time is set too; the message
+        becomes available at that time even if the token is never claimed, and the
+        token is readable on the redelivered message as the
+        ``x-opt-deferral-token`` annotation. Quorum queues only, RabbitMQ 4.4+.
+
+        Args:
+            deferral_token: Token the message is parked under; not empty, at most
+                256 UTF-8 bytes.
+            delay: Delay from now, in milliseconds or as a
+                :class:`~datetime.timedelta`; must be greater than zero.
+
+        Raises:
+            ValidationError: If the broker is older than 4.4 (or of unknown
+                version), the token is empty or too long, or the delay is not
+                positive. Nothing is sent, so the delivery stays settleable.
+            TypeError: If ``deferral_token`` is not a ``str``.
+            ConsumerError: If the delivery is already settled, was presettled, or
+                the consumer is closed.
+        """
+        version = self._consumer._connection.broker_version
+        self.requeue(_deferral_annotations(version, deferral_token, delay=delay))
+
+    def defer_until(self, deferral_token: str, delivery_time: datetime) -> None:
+        """Requeue the delivery for redelivery at ``delivery_time``, parked under a deferral token (step_170 §2).
+
+        Same as :meth:`defer`, with an absolute time instead of a delay.
+
+        Args:
+            deferral_token: Token the message is parked under; not empty, at most
+                256 UTF-8 bytes.
+            delivery_time: When to redeliver; must be in the future. A naive
+                datetime is interpreted as local time, as :meth:`datetime.timestamp` does.
+
+        Raises:
+            ValidationError: If the broker is older than 4.4 (or of unknown
+                version), the token is empty or too long, or the time is not in
+                the future. Nothing is sent, so the delivery stays settleable.
+            TypeError: If ``deferral_token`` is not a ``str``.
+            ConsumerError: If the delivery is already settled, was presettled, or
+                the consumer is closed.
+        """
+        version = self._consumer._connection.broker_version
+        self.requeue(_deferral_annotations(version, deferral_token, delivery_time=delivery_time))
+
     def _mark_broker_settled(self) -> None:
         """Mark this delivery settled without sending anything (step_130 §4).
 
@@ -648,6 +759,22 @@ class TimeoutContext:
 
     def delayed_retry(self, delay: int | timedelta, delivery_failed: bool = False) -> None:
         """Always raise: delaying a broker-released delivery is not meaningful.
+
+        Raises:
+            ConsumerError: Always.
+        """
+        raise ConsumerError(f"delivery {self._delivery_id} was released by consumer-timeout: only accept() is valid")
+
+    def defer(self, deferral_token: str, delay: int | timedelta) -> None:
+        """Always raise: deferring a broker-released delivery is not meaningful.
+
+        Raises:
+            ConsumerError: Always.
+        """
+        raise ConsumerError(f"delivery {self._delivery_id} was released by consumer-timeout: only accept() is valid")
+
+    def defer_until(self, deferral_token: str, delivery_time: datetime) -> None:
+        """Always raise: deferring a broker-released delivery is not meaningful.
 
         Raises:
             ConsumerError: Always.

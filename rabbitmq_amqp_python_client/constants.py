@@ -25,6 +25,12 @@ RABBITMQ_PRIORITY_PROPERTY = "rabbitmq:priority"
 # --- Per-message delayed retry (quorum queues, RabbitMQ 4.3+, step_120 §1) ---
 DELIVERY_TIME_ANNOTATION = "x-opt-delivery-time"
 
+# --- Deferral tokens (quorum queues, RabbitMQ 4.4+, step_170 §1) ---
+DEFERRAL_TOKEN_ANNOTATION = "x-opt-deferral-token"
+
+#: Longest deferral token the broker accepts, in UTF-8 bytes (step_170 §3).
+MAX_DEFERRAL_TOKEN_BYTES = 256
+
 # --- Direct reply-to (step_060 §3.3) ---
 DIRECT_REPLY_TO_CAPABILITY = "rabbitmq:volatile-queue"
 
