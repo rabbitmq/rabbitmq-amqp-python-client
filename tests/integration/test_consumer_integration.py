@@ -734,7 +734,7 @@ class TestPerMessageDelayedRetry:
 
 
 class TestDefer:
-    """step_170: ``context.defer`` / ``defer_until`` (needs RabbitMQ 4.4+, quorum queues)."""
+    """step_170: ``context.defer`` / ``defer_at`` (needs RabbitMQ 4.4+, quorum queues)."""
 
     DEFER_SECONDS = 2.0
 
@@ -775,7 +775,7 @@ class TestDefer:
         # Tolerant: broker and client clocks may differ slightly.
         assert elapsed >= self.DEFER_SECONDS - 0.5, f"redelivered after only {elapsed:.2f}s"
 
-    def test_defer_until_redelivers_at_that_time_with_the_token(self, connection, queue, publish, consumers):
+    def test_defer_at_redelivers_at_that_time_with_the_token(self, connection, queue, publish, consumers):
         received, elapsed = self._defer_and_wait(
             connection, queue, publish, consumers, "con-it-defer-until",
             lambda context: context.defer_at(

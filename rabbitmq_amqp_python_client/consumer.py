@@ -414,7 +414,7 @@ def _deferral_annotations(
     delay: int | timedelta | None = None,
     delivery_time: datetime | None = None,
 ) -> dict[str, Any]:
-    """Validate :meth:`Context.defer` / :meth:`Context.defer_until` arguments and build the annotations.
+    """Validate :meth:`Context.defer` / :meth:`Context.defer_at` arguments and build the annotations.
 
     Exactly one of ``delay`` and ``delivery_time`` is given. Everything is checked
     here, before anything is settled, so a refused call leaves the delivery
@@ -773,7 +773,7 @@ class TimeoutContext:
         """
         raise ConsumerError(f"delivery {self._delivery_id} was released by consumer-timeout: only accept() is valid")
 
-    def defer_until(self, deferral_token: str, delivery_time: datetime) -> None:
+    def defer_at(self, deferral_token: str, delivery_time: datetime) -> None:
         """Always raise: deferring a broker-released delivery is not meaningful.
 
         Raises:

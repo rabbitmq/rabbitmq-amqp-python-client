@@ -55,7 +55,7 @@ def main() -> None:
                 try:
                     context.defer(DEFERRAL_TOKEN, DELAY)
                     # The absolute-time form is equivalent:
-                    # context.defer_until(DEFERRAL_TOKEN, datetime.now(timezone.utc) + DELAY)
+                    # context.defer_at(DEFERRAL_TOKEN, datetime.now(timezone.utc) + DELAY)
                 except ValidationError as error:
                     logger.error("%s", error)
                     context.accept()

@@ -1328,7 +1328,7 @@ class TestDelayedRetry:
 
 
 class TestDefer:
-    """step_170: ``Context.defer`` / ``defer_until`` park a redelivery under a deferral token (RabbitMQ 4.4+)."""
+    """step_170: ``Context.defer`` / ``defer_at`` park a redelivery under a deferral token (RabbitMQ 4.4+)."""
 
     @pytest.fixture
     def consuming(self, harness):
@@ -1362,7 +1362,7 @@ class TestDefer:
         disposition = self._defer_with(consuming, lambda context, message: context.defer("t", timedelta(seconds=3)))
         assert annotations_of(disposition.state)[DELIVERY_TIME_ANNOTATION] >= before + 3_000
 
-    def test_defer_until_sends_the_absolute_time(self, consuming):
+    def test_defer_at_sends_the_absolute_time(self, consuming):
         when = datetime.now(timezone.utc) + timedelta(seconds=30)
         disposition = self._defer_with(consuming, lambda context, message: context.defer_at("t", when))
         annotations = annotations_of(disposition.state)
