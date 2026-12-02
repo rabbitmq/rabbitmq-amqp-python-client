@@ -778,7 +778,7 @@ class TestDefer:
     def test_defer_until_redelivers_at_that_time_with_the_token(self, connection, queue, publish, consumers):
         received, elapsed = self._defer_and_wait(
             connection, queue, publish, consumers, "con-it-defer-until",
-            lambda context: context.defer_until(
+            lambda context: context.defer_at(
                 "my-token", datetime.now(timezone.utc) + timedelta(seconds=self.DEFER_SECONDS)
             ),
         )  # fmt: skip
@@ -799,7 +799,7 @@ class TestDefer:
                 with pytest.raises(ValidationError):
                     context.defer("t", 0)
                 with pytest.raises(ValidationError):
-                    context.defer_until("t", datetime.now(timezone.utc) - timedelta(seconds=5))
+                    context.defer_at("t", datetime.now(timezone.utc) - timedelta(seconds=5))
                 # Nothing was settled by the failed calls, so the message can still be accepted.
                 context.accept()
                 outcome.append(True)

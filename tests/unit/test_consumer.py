@@ -1364,7 +1364,7 @@ class TestDefer:
 
     def test_defer_until_sends_the_absolute_time(self, consuming):
         when = datetime.now(timezone.utc) + timedelta(seconds=30)
-        disposition = self._defer_with(consuming, lambda context, message: context.defer_until("t", when))
+        disposition = self._defer_with(consuming, lambda context, message: context.defer_at("t", when))
         annotations = annotations_of(disposition.state)
         assert annotations[DEFERRAL_TOKEN_ANNOTATION] == "t"
         assert annotations[DELIVERY_TIME_ANNOTATION] == math.ceil(when.timestamp() * 1000)
@@ -1422,7 +1422,7 @@ class TestDefer:
         with pytest.raises(ValidationError):
             context.defer("t", 0)
         with pytest.raises(ValidationError):
-            context.defer_until("t", datetime.now(timezone.utc) - timedelta(seconds=1))
+            context.defer_at("t", datetime.now(timezone.utc) - timedelta(seconds=1))
         assert context.is_settled is False
         context.accept()
         assert isinstance(consuming.next_disposition().state, Accepted)
@@ -1452,7 +1452,7 @@ class TestDefer:
         with pytest.raises(ConsumerError, match="already been settled"):
             context.defer("t", 1_000)
         with pytest.raises(ConsumerError, match="already been settled"):
-            context.defer_until("t", datetime.now(timezone.utc) + timedelta(seconds=30))
+            context.defer_at("t", datetime.now(timezone.utc) + timedelta(seconds=30))
         consumer.close()
 
     def test_raises_when_presettled(self, consuming):
@@ -1671,7 +1671,7 @@ class TestConsumerTimeout:
             lambda context: context.requeue(),
             lambda context: context.delayed_retry(1_000),
             lambda context: context.defer("t", 1_000),
-            lambda context: context.defer_until("t", datetime.now(timezone.utc)),
+            lambda context: context.defer_at("t", datetime.now(timezone.utc)),
         ],
     )
     def test_only_accept_is_valid_on_a_timeout_context(self, consuming, call):

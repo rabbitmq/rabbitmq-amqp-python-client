@@ -648,7 +648,7 @@ class Context:
         version = self._consumer._connection.broker_version
         self.requeue(_deferral_annotations(version, deferral_token, delay=delay))
 
-    def defer_until(self, deferral_token: str, delivery_time: datetime) -> None:
+    def defer_at(self, deferral_token: str, delivery_time: datetime) -> None:
         """Requeue the delivery for redelivery at ``delivery_time``, parked under a deferral token (step_170 §2).
 
         Same as :meth:`defer`, with an absolute time instead of a delay.
