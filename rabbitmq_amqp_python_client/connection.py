@@ -355,7 +355,7 @@ class Connection:
                     publisher.close()
                 for consumer in self._consumers[:]:
                     consumer.close()
-            except Exception:
+            except BaseException:
                 link_close_failed = True
                 raise
             finally:
