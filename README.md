@@ -15,7 +15,7 @@ The client is different from 1.0 and not compatible, so read the documentation b
 
 The client is distributed via [`PIP`](https://pypi.org/project/rabbitmq-amqp-python-client/):
 ```bash
- pip install rabbitmq-amqp-python-client==2.0.0ax
+ pip install rabbitmq-amqp-python-client==2.0.0rc1
 ```
 
 
