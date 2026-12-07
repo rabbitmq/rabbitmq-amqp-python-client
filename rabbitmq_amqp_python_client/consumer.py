@@ -93,7 +93,13 @@ class Consumer:
             )
         elif isinstance(self._consumer_options, StreamConsumerOptions):
             logger.debug("creating new stream receiver")
-            self._consumer_options.offset(self._handler.offset - 1)  # type: ignore
+            # resume from the last received offset; if nothing was received
+            # yet, keep the offset specification given by the user
+            if (
+                isinstance(self._handler, AMQPMessagingHandler)
+                and self._handler._offset_received
+            ):
+                self._consumer_options._offset(self._handler.offset)
             self._receiver = self._conn.create_receiver(
                 addr,
                 options=ReceiverOptionUnsettledWithFilters(

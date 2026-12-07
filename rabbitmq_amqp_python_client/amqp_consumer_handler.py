@@ -80,6 +80,7 @@ class AMQPMessagingHandler(MessagingHandler):
         self.handlers.append(_DeferredFlowController())
         self.delivery_context: AbcDeliveryContext = DeliveryContext()
         self._offset = 0
+        self._offset_received = False
 
     def on_amqp_message(self, event: Event) -> None:
         pass
@@ -87,6 +88,7 @@ class AMQPMessagingHandler(MessagingHandler):
     def on_message(self, event: Event) -> None:
         if "x-stream-offset" in event.message.annotations:
             self._offset = int(event.message.annotations["x-stream-offset"])
+            self._offset_received = True
         self.on_amqp_message(event)
 
     @property
