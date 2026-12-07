@@ -1,6 +1,9 @@
 import time
 from datetime import datetime
+from typing import Optional, Union
 from unittest.mock import Mock
+
+import pytest
 
 from rabbitmq_amqp_python_client import (
     AddressHelper,
@@ -10,11 +13,13 @@ from rabbitmq_amqp_python_client import (
     Environment,
     Event,
     Message,
+    OffsetSpecification,
     QuorumQueueSpecification,
     StreamConsumerOptions,
     StreamSpecification,
 )
 from rabbitmq_amqp_python_client.consumer import Consumer
+from rabbitmq_amqp_python_client.qpid.proton import symbol
 from rabbitmq_amqp_python_client.utils import Converter
 
 from .conftest import (
@@ -45,6 +50,34 @@ def test_update_connection_creates_one_receiver() -> None:
     consumer._update_connection(new_connection)
 
     new_connection.create_receiver.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "received_offset, expected_spec",
+    [(None, "next"), (0, 0), (42, 42)],
+)
+def test_update_connection_stream_resumes_from_last_offset(
+    received_offset: Optional[int], expected_spec: Union[str, int]
+) -> None:
+    handler = AMQPMessagingHandler()
+    if received_offset is not None:
+        event = Mock()
+        event.message.annotations = {"x-stream-offset": received_offset}
+        handler.on_message(event)
+
+    options = StreamConsumerOptions(offset_specification=OffsetSpecification.next)
+    consumer = Consumer.__new__(Consumer)
+    consumer._consumer_options = options
+    consumer._handler = handler
+    consumer._credit = None
+    consumer._addr = "/queues/test"
+
+    new_connection = Mock()
+    consumer._update_connection(new_connection)
+
+    new_connection.create_receiver.assert_called_once()
+    spec = options.filter_set()[symbol("rabbitmq:stream-offset-spec")]
+    assert spec.value == expected_spec
 
 
 def test_consumer_invalid_destination(connection: Connection) -> None:

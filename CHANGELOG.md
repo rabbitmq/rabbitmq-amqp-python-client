@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - Reconnect consumers after a dropped connection without creating a duplicate receiver, and start recovery only for an established connection whose transport closes unexpectedly.
+- Recover stream consumers after a dropped connection: resume from the last received offset instead of raising `AttributeError`.
 
 
 ## [[1.0.2](https://github.com/rabbitmq/rabbitmq-amqp-python-client/releases/tag/v1.0.2)]
