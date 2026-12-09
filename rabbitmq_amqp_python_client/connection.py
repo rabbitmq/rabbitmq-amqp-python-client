@@ -336,6 +336,7 @@ class Connection:
         if len(self._managements) == 0:
             management = Management(self._conn)
             management.open()
+            management._set_managements_list(self._managements)
             self._managements.append(management)
 
         return self._managements[0]

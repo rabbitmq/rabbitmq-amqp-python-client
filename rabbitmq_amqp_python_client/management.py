@@ -53,6 +53,10 @@ class Management:
         self._sender: Optional[BlockingSender] = None
         self._receiver: Optional[BlockingReceiver] = None
         self._conn = conn
+        self._managements: list["Management"] = []
+
+    def _set_managements_list(self, managements: list["Management"]) -> None:
+        self._managements = managements
 
     def _update_connection(self, conn: BlockingConnection) -> None:
         self._conn = conn
@@ -94,20 +98,28 @@ class Management:
         """
         logger.debug("Closing Sender and Receiver")
 
-        if self._sender:
-            try:
-                self._sender.close()  # type: ignore[no-untyped-call]
-            except LinkDetached as e:
-                # avoid raising exception if the queue is deleted before closing the link
-                if e.condition and e.condition != "amqp:resource-deleted":
-                    raise
+        try:
+            if self._sender:
+                try:
+                    self._sender.close()  # type: ignore[no-untyped-call]
+                except LinkDetached as e:
+                    # avoid raising exception if the queue is deleted before closing the link
+                    if e.condition and e.condition != "amqp:resource-deleted":
+                        raise
+                finally:
+                    self._sender = None
 
-        if self._receiver:
-            try:
-                self._receiver.close()  # type: ignore[no-untyped-call]
-            except LinkDetached as e:
-                if e.condition and e.condition != "amqp:resource-deleted":
-                    raise
+            if self._receiver:
+                try:
+                    self._receiver.close()  # type: ignore[no-untyped-call]
+                except LinkDetached as e:
+                    if e.condition and e.condition != "amqp:resource-deleted":
+                        raise
+                finally:
+                    self._receiver = None
+        finally:
+            if self in self._managements:
+                self._managements.remove(self)
 
     def request(
         self,
