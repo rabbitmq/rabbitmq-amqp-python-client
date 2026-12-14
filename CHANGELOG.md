@@ -5,8 +5,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+
+## [[1.0.3](https://github.com/rabbitmq/rabbitmq-amqp-python-client/releases/tag/v1.0.3)]
+
+## 1.0.3 - 2026-12-14
+- [Release 1.0.3](https://github.com/rabbitmq/rabbitmq-amqp-python-client/releases/tag/v1.0.3)
+
 ### Fixed
-- Reconnect consumers after a dropped connection without creating a duplicate receiver, and start recovery only for an established connection whose transport closes unexpectedly.
+- Reconnect consumers after transport loss, without creating a duplicate receiver, by @Pierpaolo1223 in [#162](https://github.com/rabbitmq/rabbitmq-amqp-python-client/pull/162)
+- Close all connections in `Environment.close` by @pcbeingused33 in [#163](https://github.com/rabbitmq/rabbitmq-amqp-python-client/pull/163)
+- Close the AMQP transport after a link close fails by @pcbeingused33 in [#166](https://github.com/rabbitmq/rabbitmq-amqp-python-client/pull/166)
+- Fix CI setup script for bash 3.2 compatibility by @Gsantomaggio in [#172](https://github.com/rabbitmq/rabbitmq-amqp-python-client/pull/172)
+
+### Changed
+- Update RabbitMQ image and fix `stream_max_segment_size_bytes` test by @Gsantomaggio in [#165](https://github.com/rabbitmq/rabbitmq-amqp-python-client/pull/165)
 
 
 ## [[1.0.2](https://github.com/rabbitmq/rabbitmq-amqp-python-client/releases/tag/v1.0.2)]
