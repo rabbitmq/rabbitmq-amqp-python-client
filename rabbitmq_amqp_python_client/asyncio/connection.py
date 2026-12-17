@@ -177,9 +177,7 @@ class AsyncConnection:
 
     def _set_connection_publishers(self, publisher: Publisher) -> None:
         """Set the list of publishers in the underlying connection."""
-        publisher._set_publishers_list(
-            [async_publisher._publisher for async_publisher in self._async_publishers]
-        )
+        publisher._set_publishers_list(self._connection._publishers)
         self._connection._publishers.append(publisher)
 
     async def publisher(self, destination: str = "") -> AsyncPublisher:
@@ -222,6 +220,7 @@ class AsyncConnection:
 
     def _set_connection_consumers(self, consumer: Consumer) -> None:
         """Set the list of consumers in the underlying connection."""
+        consumer._set_consumers_list(self._connection._consumers)
         self._connection._consumers.append(consumer)
 
     async def consumer(

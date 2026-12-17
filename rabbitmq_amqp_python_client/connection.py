@@ -440,6 +440,7 @@ class Connection:
         consumer = Consumer(
             self._conn, destination, message_handler, consumer_options, credit
         )
+        consumer._set_consumers_list(self._consumers)
         self._consumers.append(consumer)
         return consumer
 
