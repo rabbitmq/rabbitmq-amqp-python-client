@@ -114,6 +114,8 @@ class AsyncConnection:
         """Remove a management interface from the active list."""
         if management in self._async_managements:
             self._async_managements.remove(management)
+        if management._management in self._connection._managements:
+            self._connection._managements.remove(management._management)
 
     async def close(self) -> None:
         """
@@ -141,7 +143,8 @@ class AsyncConnection:
 
     def _set_connection_managements(self, management: Management) -> None:
         if len(self._connection._managements) == 0:
-            self._connection._managements = [management]
+            management._set_managements_list(self._connection._managements)
+            self._connection._managements.append(management)
 
     async def management(
         self,
