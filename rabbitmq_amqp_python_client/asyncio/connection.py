@@ -122,16 +122,26 @@ class AsyncConnection:
         Closes the underlying connection and removes it from the connection list.
         """
         logger.debug("Closing async connection")
+        link_close_failed = False
         try:
-            for async_publisher in self._async_publishers[:]:
-                await async_publisher.close()
-            for async_consumer in self._async_consumers[:]:
-                await async_consumer.close()
-            for async_management in self._async_managements[:]:
-                await async_management.close()
-
-            async with self._connection_lock:
-                await asyncio.to_thread(self._connection.close)
+            try:
+                for async_publisher in self._async_publishers[:]:
+                    await async_publisher.close()
+                for async_consumer in self._async_consumers[:]:
+                    await async_consumer.close()
+                for async_management in self._async_managements[:]:
+                    await async_management.close()
+            except BaseException:
+                link_close_failed = True
+                raise
+            finally:
+                try:
+                    async with self._connection_lock:
+                        await asyncio.to_thread(self._connection.close)
+                except Exception:
+                    if not link_close_failed:
+                        raise
+                    logger.exception("Error closing connection after link close failed")
         except Exception as e:
             logger.error(f"Error closing async connections: {e}")
             raise e
