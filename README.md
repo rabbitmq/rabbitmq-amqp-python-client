@@ -1,11 +1,19 @@
 ## RabbitMQ AMQP 1.0 Python Client
-This library is meant to be used with RabbitMQ `4.x`. 
 
-## Version 2.0 is coming
+> [!WARNING]
+> **Version 1.x deprecation notice**
+>
+> The 1.x series of the RabbitMQ AMQP Python Client
+> is being deprecated in favour of version 2.x.
+>
+> Users are encouraged to migrate to version 2.x.
+>
+> See the [2.x branch](https://github.com/rabbitmq/rabbitmq-amqp-python-client/tree/v2_main)
+> for more information, follow the
+> [version 2.0 discussion](https://github.com/rabbitmq/rabbitmq-amqp-python-client/discussions/123),
+> or check the [2.x releases](https://github.com/rabbitmq/rabbitmq-amqp-python-client/releases).
 
-Version 1.0 will be deprecated. 
-Please follow the [version 2.0](https://github.com/rabbitmq/rabbitmq-amqp-python-client/discussions/123)
-Consider upgrading the library to version 2.0. Check the [2.x releases](https://github.com/rabbitmq/rabbitmq-amqp-python-client/releases)  
+This library is meant to be used with RabbitMQ `4.x`.
 
 ## Install
 
