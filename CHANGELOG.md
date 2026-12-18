@@ -5,6 +5,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Recover stream consumers after a dropped connection: resume from the last received offset instead of raising `AttributeError`.
+
 
 ## [[1.0.3](https://github.com/rabbitmq/rabbitmq-amqp-python-client/releases/tag/v1.0.3)]
 
